@@ -1,7 +1,9 @@
 import { Controller, Get, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { DataSource } from 'typeorm';
 
 @Controller('health')
+@SkipThrottle()
 export class HealthController {
   private readonly logger = new Logger(HealthController.name);
 

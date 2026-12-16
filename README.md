@@ -37,6 +37,17 @@ cd server && cp .env.example .env && npm install && npm run start:dev
 
 `server/.env` needs the same password as the root `.env`, and the `DB_PORT` you chose.
 
+## Configuration
+
+Server settings, read from the environment (see `.env.example` and `server/.env.example`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | required | Postgres connection string |
+| `PORT` | `3000` | HTTP port inside the container |
+| `LOG_LEVEL` | `info` | pino log level |
+| `TRUST_PROXY_HOPS` | `0` | reverse proxies in front of the server; `1` behind Caddy, so rate limits use the real client IP |
+
 ## Database migrations
 
 Migrations run automatically when the server starts. To run or revert them by hand from `server/` (uses `server/.env`):
