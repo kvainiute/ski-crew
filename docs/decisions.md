@@ -74,3 +74,27 @@ Short entries: what was decided, why, and the alternatives considered.
 - **What:** environment variables are parsed once at startup with a zod schema and passed into `AppModule.forRoot(env)`. Logs go through `nestjs-pino` as one JSON line per event. HTTP request logs record method, path and status only.
 - **Why:** invalid configuration fails at startup with a readable error instead of at first use. Logging the path without the query string and without headers keeps tokens and positions out of logs by construction rather than by redaction lists.
 - **Alternatives:** `@nestjs/config` (another package for what a 20-line schema does); pino's default request serializer (logs full URLs and all headers).
+
+## 2026-12-17: Hand-written migrations, run on server start
+
+- **What:** migrations are written as SQL in TypeORM migration classes, listed explicitly in `database-options.ts`, and applied by the server at startup (`migrationsRun: true`). npm scripts run or revert them by hand.
+- **Why:** PostGIS columns, generated columns and check constraints are clearer in SQL than in what TypeORM's generator produces. Running at startup keeps a single-server deploy to one step. An explicit migration list works the same in the compiled build and in tests, without file globs.
+- **Alternatives:** `migration:generate` from entity diffs (fast to start, but noisy output and weak PostGIS support); a separate migration step in the deploy (needed once there are several server instances).
+
+## 2026-12-17: Database-level constraints mirror the protocol
+
+- **What:** the schema repeats key validation rules as `CHECK` constraints (lat/lon ranges, `seq >= 1`, non-negative speed and accuracy, colour format, run difficulty values), and enforces one member per device per crew with a unique constraint.
+- **Why:** zod validation at the edge is the first line, but the database is the last one. A bug in a later code path, a manual fix or an import script cannot store a point the protocol would reject.
+- **Alternatives:** validation in application code only (less duplication, but no protection against paths that skip it).
+
+## 2026-12-17: Point geography as a generated column
+
+- **What:** `point.geog` is `GENERATED ALWAYS AS (ST_SetSRID(ST_MakePoint(lon, lat), 4326)::geography) STORED`.
+- **Why:** lat and lon stay plain columns for simple reads and inserts, while spatial queries for lift and run detection get a geography value that can never disagree with them.
+- **Alternatives:** computing the geography in every query (repeated and unindexable); setting it in application code on insert (can drift from lat/lon).
+
+## 2026-12-17: Piste features linked to ski areas many-to-many
+
+- **What:** a `piste_feature_ski_area` join table instead of a `ski_area_id` column on `piste_feature`.
+- **Why:** OpenSkiMap lists every ski area a run or lift belongs to. Overlapping areas (a local area inside a larger regional pass) share features, so a single foreign key would drop them from one of the areas.
+- **Alternatives:** a single `ski_area_id` taking the first area (simpler, but pistes go missing from the map in overlapping areas).

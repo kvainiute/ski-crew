@@ -81,7 +81,10 @@ ski-crew/
 - `member`: id (uuid), crew_id, name, colour (hex), device_id, token_hash, created_at. Unique on `(crew_id, device_id)`.
 - `point`: member_id, seq (bigint), recorded_at (timestamptz, from the phone), received_at (timestamptz, server time), lat, lon, altitude, speed (m/s, nullable), course (degrees, nullable), h_accuracy (m), v_accuracy (m, nullable), geog (geography point). Primary key on `(member_id, seq)`. Index on `(member_id, recorded_at)`. Deleted with the member.
 - `ski_area`: id (OpenSkiMap id), name, country, geog (geography), GiST index.
-- `piste_feature`: id (OpenSkiMap id), ski_area_id, kind (`run` or `lift`), name, difficulty (runs only), lift_type (lifts only), geog (geography line), GiST index.
+- `piste_feature`: id (OpenSkiMap id), kind (`run` or `lift`), name, difficulty (runs only), lift_type (lifts only), geog (geography line), GiST index.
+- `piste_feature_ski_area`: piste_feature_id, ski_area_id. Many-to-many, because OpenSkiMap assigns a feature to every ski area it belongs to.
+
+Migrations are hand-written SQL in `server/src/database/migrations/` and run automatically when the server starts.
 
 Tokens (member and owner): 32 random bytes, returned once, stored only as a SHA-256 hash.
 
