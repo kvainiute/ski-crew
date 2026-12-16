@@ -51,7 +51,7 @@ ski-crew/
 - **Location:** Core Location with `CLLocationUpdate.liveUpdates()` and `CLBackgroundActivitySession` for background recording. Background Modes capability with "Location updates". "Always" permission with a clear explanation screen.
 - **Local storage:** SwiftData for the point queue and cached data (including pistes per ski area).
 - **Networking:** `URLSessionWebSocketTask` for WebSockets, `URLSession` for REST, `NWPathMonitor` to react when the network comes back.
-- **Secrets:** member token stored in the Keychain.
+- **Secrets:** member token, owner token, `deviceId` and `seq` counter stored in the Keychain (see Security).
 - **Map:** MapKit. Start with SwiftUI `Map` using `.mapStyle(.imagery(elevation: .realistic))` (or `.standard(elevation: .realistic)`). If drawing hundreds of piste lines or animating markers is slow, switch the map screen to `MKMapView` in a `UIViewRepresentable` (use `MKGeoJSONDecoder` for pistes). Decide early in Milestone 3 with a performance test and log the decision.
 - Architecture: simple and readable. Small services (`LocationRecorder`, `PointQueue`, `CrewSocket`, `CrewStore`) owned by the app and injected into views. No heavy architecture frameworks.
 
@@ -59,7 +59,8 @@ ski-crew/
 - NestJS + TypeScript, TypeORM, **plain WebSockets** via `@nestjs/websockets` and `@nestjs/platform-ws` (not Socket.IO, so the iOS app can use Apple's built-in WebSocket client).
 - Postgres with PostGIS (`postgis/postgis` Docker image). Schema changes via TypeORM migrations, never `synchronize`.
 - Every incoming WebSocket message validated with **zod** (discriminated union on `type`).
-- Structured JSON logs via `nestjs-pino`, one line per event.
+- Structured JSON logs via `nestjs-pino`, one line per event, with secrets redacted.
+- REST rate limiting with `@nestjs/throttler`.
 - Tests with Jest: protocol handling, idempotent inserts, lift/run detection.
 
 ### Tools
@@ -75,20 +76,24 @@ ski-crew/
 
 ## Data model (server)
 
-- `crew`: id (uuid), name, join_code (short, unique, easy to type), created_at.
-- `member`: id (uuid), crew_id, name, colour (hex), device_id, token_hash, created_at. One member per device per crew.
-- `point`: member_id, seq (bigint), recorded_at (timestamptz, from the phone), received_at (timestamptz, server time), lat, lon, altitude, speed (m/s, nullable), course (degrees, nullable), h_accuracy (m), v_accuracy (m, nullable), geog (geography point). Primary key on `(member_id, seq)`. Index on `(member_id, recorded_at)`.
+- `crew`: id (uuid), name, join_code (short, unique, easy to type), owner_token_hash, locked (bool), created_at.
+- `member`: id (uuid), crew_id, name, colour (hex), device_id, token_hash, created_at. Unique on `(crew_id, device_id)`.
+- `point`: member_id, seq (bigint), recorded_at (timestamptz, from the phone), received_at (timestamptz, server time), lat, lon, altitude, speed (m/s, nullable), course (degrees, nullable), h_accuracy (m), v_accuracy (m, nullable), geog (geography point). Primary key on `(member_id, seq)`. Index on `(member_id, recorded_at)`. Deleted with the member.
 - `ski_area`: id (OpenSkiMap id), name, country, geog (geography), GiST index.
 - `piste_feature`: id (OpenSkiMap id), ski_area_id, kind (`run` or `lift`), name, difficulty (runs only), lift_type (lifts only), geog (geography line), GiST index.
 
-Tokens: generate a random token on join, return it once, store only a SHA-256 hash.
+Tokens (member and owner): 32 random bytes, returned once, stored only as a SHA-256 hash.
 
 ---
 
 ## REST API
 
-- `POST /crews` `{ name }` returns `{ crewId, joinCode }`.
-- `POST /crews/join` `{ joinCode, name, deviceId }` returns `{ memberId, crewId, token, colour }`.
+Full request and response shapes are in `docs/protocol.md`.
+
+- `POST /crews` returns `{ crewId, joinCode, ownerToken }`.
+- `POST /crews/join` returns `{ memberId, crewId, token, colour }`. `409` if the device is already in the crew, `403` if the crew is locked.
+- Member (member token): `GET /members/me`, `PATCH /members/me` (rename), `POST /members/me/token` (rotate), `DELETE /members/me` (leave and delete own points).
+- Crew owner (owner token): `PATCH /crews/:crewId` (lock or unlock), `POST /crews/:crewId/join-code` (rotate), `GET /crews/:crewId/members`, `DELETE /crews/:crewId/members/:memberId`.
 - `GET /resorts/nearby?lat=…&lon=…` returns ski areas near the position, nearest first.
 - `GET /resorts/:id/pistes` returns the ski area's runs and lifts as GeoJSON (cacheable, with an ETag).
 - `GET /health` returns `{ ok: true, db: "up" }`.
@@ -99,55 +104,29 @@ The app detects the ski area from the phone's location and caches its pistes whi
 
 ## WebSocket protocol
 
-`docs/protocol.md` is the source of truth. Swift `Codable` types and TypeScript types must match it exactly.
+`docs/protocol.md` is the source of truth for every message, limit, error code and close code. Swift `Codable` types and TypeScript types must match it exactly. Summary:
 
-Endpoint: `wss://<host>/ws`. Every message is JSON with a `type` field. Times are ISO 8601 UTC strings. Positions are WGS84 degrees.
+- Endpoint `wss://<host>/ws`. JSON messages with a `type` field.
+- Phone to server: `hello` (member token), `points` (batches of up to 200).
+- Server to phone: `welcome` (with `lastStoredSeq`), `snapshot`, `ack`, `update` (with `late`), `activity`, `member_joined`, `member_left`, `error`.
+- `seq` increases by 1 per point and never resets. The server inserts with `ON CONFLICT DO NOTHING` on `(member_id, seq)` and acks the highest `seq` of each batch after commit, so resending is always safe.
+- One batch in flight at a time, oldest points first.
+- Heartbeat: ping every 15 s, terminate after 30 s without pong.
 
-### Phone to server
-```json
-{ "type": "hello", "token": "…", "appVersion": "0.1.0" }
-```
-```json
-{ "type": "points", "points": [
-  { "seq": 1042, "recordedAt": "2027-01-27T09:15:02Z", "lat": 46.53, "lon": 11.93,
-    "alt": 2105.4, "speed": 8.2, "course": 214.0, "hAcc": 4.8, "vAcc": 3.1 }
-] }
-```
+---
 
-### Server to phone
-```json
-{ "type": "welcome", "memberId": "…", "crewId": "…", "serverTime": "…", "lastStoredSeq": 1041 }
-```
-```json
-{ "type": "ack", "upToSeq": 1042 }
-```
-```json
-{ "type": "snapshot", "serverTime": "…", "members": [
-  { "memberId": "…", "name": "Alex", "colour": "#E4572E",
-    "latest": { "seq": 1042, "recordedAt": "…", "lat": 46.53, "lon": 11.93, "alt": 2105.4, "speed": 8.2, "course": 214.0 },
-    "trail": [ { "recordedAt": "…", "lat": 46.53, "lon": 11.93, "alt": 2105.4 } ],
-    "activity": { "kind": "run", "name": "Saslong", "difficulty": "advanced" } }
-] }
-```
-```json
-{ "type": "update", "memberId": "…", "points": [ /* same shape as trail points plus speed */ ], "late": false }
-```
-```json
-{ "type": "activity", "memberId": "…", "activity": { "kind": "lift", "name": "Ciampinoi" } }
-```
-```json
-{ "type": "error", "code": "bad_token", "message": "…" }
-```
+## Security
 
-### Rules
-- The phone numbers its points with `seq`, which increases by 1 per point and **never resets**, even across app restarts and reinstalls of the queue.
-- The phone always sends its oldest unsent points first, in batches of up to 200.
-- The server inserts with "on conflict do nothing" on `(member_id, seq)`, so resending is always safe. After the insert commits, it replies `ack` with the highest `seq` in the batch. The phone then deletes everything up to that `seq`.
-- `welcome.lastStoredSeq` lets the phone drop anything the server already has after a reconnect.
-- After storing a batch, the server sends `update` to every other connected member of the crew. If the points are more than 30 seconds old, `late` is `true`, and viewers merge them into the trail by `recordedAt` instead of moving the live marker.
-- On `hello`, the server sends `welcome`, then `snapshot` (latest point plus the last 30 minutes of trail per member).
-- Heartbeat: the server sends a WebSocket ping every 15 seconds and closes connections that don't answer within 30 seconds.
-- Unknown or invalid messages get an `error` reply and are logged, never crash the connection.
+- **Credentials:** join code (6 characters, rotatable), member token, owner token. Tokens travel only in request bodies or `Authorization` headers, never in URLs, and are stored only as SHA-256 hashes.
+- **Join protection:** `POST /crews` and `POST /crews/join` are rate-limited per IP with `@nestjs/throttler`. The owner can lock the crew, rotate the join code and remove members. New members are announced to the crew with `member_joined`.
+- **One member per device per crew:** a second join from the same `deviceId` gets `409`; there is no rejoin path that could take over a member.
+- **WebSocket limits:** `hello` within 10 s, 256 KB frames, 20 messages per second per connection, 20 connections per IP.
+- **Authorisation:** after `hello`, a connection is bound to one member and one crew. No client message carries a member or crew ID. Crew data is only sent to connections in that crew.
+- **Logs:** tokens and `Authorization` headers are redacted by pino. Positions (lat/lon, including `/resorts/nearby` queries) are never logged. Docker log rotation on the server.
+- **Phone:** credentials and the `seq` counter in the Keychain with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. SwiftData store with `completeUntilFirstUserAuthentication` file protection. App Transport Security on; plain HTTP to `localhost` only in Debug builds.
+- **Server:** container runs as a non-root user. No CORS (no web frontend). In production, Postgres has no published port and uses a generated password, Caddy terminates TLS with HSTS.
+- **VPS:** `ufw` allowing only 22, 80 and 443, SSH keys only, `unattended-upgrades`, backups encrypted with `age` before leaving the host.
+- **Repository:** Dependabot alerts and secret scanning with push protection enabled.
 
 ---
 
@@ -183,15 +162,16 @@ Each milestone ends with its "Done when" check passing.
 ### Milestone 1: server, Docker and piste data
 - `docs/protocol.md` written first.
 - `docker-compose.yml` with `db` and `server`.
-- NestJS app with the data model, REST API and WebSocket protocol above.
+- NestJS app with the data model, REST API (including member and owner endpoints) and WebSocket protocol above.
+- Security measures from the Security section that apply to the server: rate limits, WebSocket limits, log redaction, non-root container.
 - Piste import in `tools/pistes/` and the `/resorts` endpoints.
 - GPX replay client in `tools/replay/`: connects as a fake member, sends a GPX track at real speed (or faster with a flag), and randomly drops the connection for 10 to 90 seconds.
-- Jest tests for idempotent inserts and message validation.
+- Jest tests for idempotent inserts, message validation, the 409 join rule and crew isolation (one crew never receives another's data).
 - **Done when:** the replay client disconnects for a minute, reconnects, resends overlapping points, and the database has each point exactly once, in order.
 
 ### Milestone 2: recording that never loses points
 - Xcode project in `ios/`, SwiftUI, iOS 17, running on a real iPhone as a development build.
-- Join screen (crew code + name), Keychain token.
+- Create or join screen (crew code + name), credentials in the Keychain, owner controls (lock, rotate code, remove member), leave crew.
 - `LocationRecorder`, `PointQueue` (SwiftData), `CrewSocket` (`URLSessionWebSocketTask`) following the rules above.
 - Recording screen with the status fields listed above.
 - **Done when:** a 10-minute walk in airplane mode with the screen locked, followed by switching airplane mode off, ends with every point on the server, in order. Battery use over a 2-hour session is measured and recorded in `docs/decisions.md`.
@@ -203,8 +183,9 @@ Each milestone ends with its "Done when" check passing.
 
 ### Milestone 4: production-ready
 - Lift or run detection on the server with tests.
-- `docker-compose.prod.yml` + Caddy on a VPS. Deploy steps in `docs/deploy.md`.
-- Nightly database backup.
+- `docker-compose.prod.yml` + Caddy on a VPS, hardened as described in Security. Deploy steps in `docs/deploy.md`.
+- Nightly encrypted database backup.
+- Daily job deleting points older than 90 days.
 - TestFlight build.
 - Document what MapKit shows offline after browsing a resort. Piste lines and trails always render from local data.
 - Field dry run with two phones, toggling airplane mode.
@@ -223,7 +204,7 @@ Each milestone ends with its "Done when" check passing.
 - Location history is personal data. Crews are private: only members with a valid token can connect.
 - No analytics or third-party SDKs in the app.
 - Points older than 90 days are deleted automatically. Any exported dataset is anonymised (names replaced).
-- A member can leave a crew and delete their own points from the app.
+- A member can leave a crew, which deletes their own points. A crew owner can remove a member, with the same effect.
 
 ---
 

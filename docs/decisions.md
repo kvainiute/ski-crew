@@ -7,3 +7,58 @@ Short entries: what was decided, why, and the alternatives considered.
 - **What:** one repository holding `server/`, `ios/`, `tools/` and `docs/`.
 - **Why:** the WebSocket protocol is shared between the Swift and TypeScript sides, so keeping `docs/protocol.md` next to both makes drift visible in a single diff.
 - **Alternatives:** separate repos per component (protocol changes split across repositories and PRs).
+
+## 2026-12-16: Plain WebSockets instead of Socket.IO
+
+- **What:** the server uses `@nestjs/platform-ws` (the `ws` library) with a small JSON protocol defined in `docs/protocol.md`.
+- **Why:** the iOS app can use Apple's built-in `URLSessionWebSocketTask` with no client library. Reconnects, acks and replay are handled explicitly by the protocol, which is the part that needs to be correct on bad networks anyway.
+- **Alternatives:** Socket.IO (rooms, automatic reconnect and acks built in, but needs a third-party Swift client and its own framing on top of WebSockets); Server-Sent Events plus REST for uploads (simpler, but two channels to keep in sync).
+
+## 2026-12-16: zod for message validation
+
+- **What:** every incoming WebSocket message and REST body is parsed with a zod schema. WebSocket messages use a discriminated union on `type`.
+- **Why:** one schema gives both the runtime check and the TypeScript type (`z.infer`), so they cannot drift. Discriminated unions map directly onto the `type` field, and error paths (`points[3].lat`) are precise enough to log.
+- **Alternatives:** class-validator with DTO classes (the NestJS default; works well with `ValidationPipe` for REST, but needs a class per message and manual wiring for WebSocket payloads).
+
+## 2026-12-16: Pistes in PostGIS, Alps only, resort detected from location
+
+- **What:** OpenSkiMap ski areas, runs and lifts are imported into PostGIS tables (`ski_area`, `piste_feature`) for the Alps bounding box (lat 43.5 to 48.5, lon 5.0 to 16.5). The app calls `GET /resorts/nearby` with its location, then fetches and caches `GET /resorts/:id/pistes`.
+- **Why:** no resort is hardcoded, and lift or run detection can use spatial queries (`ST_DWithin`) on the same tables. The Alps cover the main use case while keeping the database small enough for a small VPS.
+- **Alternatives:** GeoJSON files on disk per resort (simplest to serve, but needs a resort chosen in advance and a second copy for detection); importing the whole world (no region limit, but several GB of data for little benefit).
+- **Consequence:** the phone must fetch pistes while it has signal. It caches them per ski area, so the map works offline afterwards.
+
+## 2026-12-16: Token hashing with SHA-256
+
+- **What:** member tokens are 32 random bytes (base64url). The database stores only their SHA-256 hash.
+- **Why:** the token has 256 bits of entropy, so brute-forcing a leaked hash is infeasible and a slow hash adds nothing. SHA-256 keeps the check on every reconnect cheap.
+- **Alternatives:** bcrypt or argon2 (designed for low-entropy passwords; slower for no gain here); JWTs (stateless, but cannot be revoked when a device rejoins without a denylist).
+
+## 2026-12-16: One member per device per crew, no rejoin
+
+- **What:** `POST /crews/join` with a `deviceId` that is already in the crew returns `409`. The app reuses the member token in its Keychain, which survives reinstalls. Token replacement goes through `POST /members/me/token`, which requires the current token.
+- **Why:** a rejoin that returns the existing member for a known `deviceId` would let anyone with the join code and that `deviceId` take over the member and lock the real phone out. Keychain persistence already covers the reinstall case, so `seq` continues without gaps.
+- **Alternatives:** rejoin by `deviceId` issuing a new token (convenient, but a takeover path); a new member per join (no takeover risk, but one person's track splits across members).
+
+## 2026-12-16: Crew owner token
+
+- **What:** `POST /crews` returns an owner token that can lock the crew to new joins, rotate the join code and remove members. Removing a member deletes their points and closes their sockets.
+- **Why:** the join code is the only gate to the crew's live locations. Locking the crew once everyone has joined, and being able to evict someone, limits the damage of a shared or guessed code without adding user accounts.
+- **Alternatives:** join approval by an existing member (stronger, but more UI and a blocking flow at the bottom of a lift); expiring join codes only (simpler, but no way to remove someone who already joined).
+
+## 2026-12-16: Rate limits and WebSocket limits
+
+- **What:** REST rate limits per IP with `@nestjs/throttler` (5 crew creations and 10 joins per minute). WebSocket: `hello` within 10 s, 256 KB frames, 20 messages per second per connection, 20 connections per IP.
+- **Why:** with rate-limited joins, guessing a 6-character code from a 31-character alphabet (about 900 million combinations) is impractical. The WebSocket limits stop unauthenticated or misbehaving clients from holding resources. Real traffic stays far below every limit: a full 200-point batch is about 30 KB.
+- **Alternatives:** rate limiting only at the reverse proxy (Caddy needs a plugin for it, and the app would not see the limit in its own logs); longer join codes instead of rate limits (harder to type on a phone with gloves).
+
+## 2026-12-16: No positions or secrets in logs
+
+- **What:** pino redacts tokens and `Authorization` headers. Lat/lon are never logged, including `/resorts/nearby` queries. Logs identify events by member id, crew id and seq range.
+- **Why:** logs are copied, shipped and kept longer than the data they describe. Location history is personal data and is already subject to a 90-day retention rule in the database; logs should not become a second, unmanaged copy.
+- **Alternatives:** logging positions at debug level only (easy to switch on in production by accident).
+
+## 2026-12-16: One batch in flight at a time
+
+- **What:** the phone sends one `points` batch and waits for its `ack` before sending the next.
+- **Why:** the queue only ever deletes a contiguous prefix, which keeps the client logic simple and the order on the server predictable. With batches of up to 200 points, throughput is not a concern even after a long offline period.
+- **Alternatives:** pipelining several batches (faster catch-up, but acks can arrive out of order and partial failures are harder to reason about).
