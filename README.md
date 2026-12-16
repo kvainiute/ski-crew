@@ -36,3 +36,23 @@ cd server && cp .env.example .env && npm install && npm run start:dev
 ```
 
 `server/.env` needs the same password as the root `.env`, and the `DB_PORT` you chose.
+
+## Database migrations
+
+Migrations run automatically when the server starts. To run or revert them by hand from `server/` (uses `server/.env`):
+
+```bash
+npm run migration:run
+```
+
+```bash
+npm run migration:revert
+```
+
+New migration file:
+
+```bash
+npx typeorm migration:create src/database/migrations/AddSomething
+```
+
+Then add the class to the `migrations` list in `src/database/database-options.ts`.

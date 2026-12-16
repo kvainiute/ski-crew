@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { z } from 'zod';
 
 const EnvSchema = z.object({
@@ -12,6 +13,9 @@ export type Env = z.infer<typeof EnvSchema>;
 export const ENV = Symbol('ENV');
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
+  if (source === process.env && existsSync('.env')) {
+    process.loadEnvFile('.env');
+  }
   const result = EnvSchema.safeParse(source);
   if (!result.success) {
     throw new Error(`Invalid environment:\n${z.prettifyError(result.error)}`);
