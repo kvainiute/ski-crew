@@ -387,7 +387,7 @@ phone                                   server
 ### Heartbeat
 
 - The server sends a WebSocket ping frame every 15 seconds.
-- A connection with no pong for 30 seconds is terminated.
+- At each ping, a connection whose last pong is more than 30 seconds old is terminated instead, so a silent connection is dropped 30 to 45 seconds after its last pong. The phone sees an abnormal close (`1006`) and reconnects with backoff.
 - `URLSessionWebSocketTask` answers pings automatically.
 
 ### Close codes
