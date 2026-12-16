@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+
+# Env and secrets
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+dist/
+coverage/
+*.log
+
+# Xcode
+ios/**/xcuserdata/
+ios/**/DerivedData/
+ios/build/
+*.xcuserstate
+
+# Local data
+tools/pistes/data/
+*.gpx.local
+backups/
+
+# Local Claude Code preferences
+CLAUDE.local.md
