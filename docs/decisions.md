@@ -110,3 +110,27 @@ Short entries: what was decided, why, and the alternatives considered.
 - **What:** `@nestjs/throttler` as a global guard with in-memory storage: 60 requests per minute per IP by default, 5 for `POST /crews` and 10 for `POST /crews/join`. `/health` is exempt. Behind Caddy, `TRUST_PROXY_HOPS=1` makes Express take the client IP from `X-Forwarded-For`.
 - **Why:** a single server instance needs no shared store. The global guard runs before the auth guards, so guessing owner or member tokens is limited too.
 - **Alternatives:** Redis-backed throttler storage (needed with several instances, extra container now); limits at the reverse proxy only (see the earlier rate limit entry).
+
+## 2026-12-17: WebSocket gateway on Nest's WsAdapter with a protocol-aware parser
+
+- **What:** the gateway uses `@nestjs/platform-ws` with a custom `messageParser` that maps `{ type, ... }` messages onto Nest's `{ event, data }` routing, and routes invalid JSON and unknown types to handlers of their own. The adapter runs with `maxConcurrentMessages: 1`, `maxPayload: 256 KB` and graceful shutdown (close `1001` with a 5 s grace period).
+- **Why:** keeps the wire format from `docs/protocol.md` while using Nest's handler routing, backpressure handling and shutdown. One message at a time per connection keeps `hello` before `points` and acks in order. Bad frames get an `error` reply instead of being dropped silently, which the default adapter would do.
+- **Alternatives:** a raw `ws` server attached to the HTTP server's `upgrade` event (full control, but reimplements backpressure and shutdown); Nest's default `{ event, data }` format (would leak a framework detail into the Swift client).
+
+## 2026-12-17: In-process connection registry and crew events
+
+- **What:** the gateway keeps open connections in memory, keyed by socket, with the bound member and crew. REST endpoints publish `memberJoined`, `memberLeft` and `memberTokenReplaced` on an in-process `EventEmitter`; the gateway broadcasts and closes sockets in response.
+- **Why:** a single server instance needs no message bus. The emitter keeps the crews module unaware of WebSockets, so REST and realtime code do not import each other.
+- **Alternatives:** Postgres `LISTEN/NOTIFY` or Redis pub/sub (required once there are several server instances); `@nestjs/event-emitter` (decorators on top of the same mechanism, one more package).
+
+## 2026-12-17: Batch insert through the query builder, returning new seqs
+
+- **What:** a `points` batch is one multi-row insert built with TypeORM's query builder, using `orIgnore()` (`ON CONFLICT DO NOTHING`) and `returning(['seq'])`. The newly inserted points are then loaded as entities by `seq` for the `update` broadcast. The ack goes out after the insert commits. Queries go through repositories and the query builder, not raw SQL strings.
+- **Why:** one insert statement for up to 200 points, atomic per batch. The returned `seq` values say exactly which points were new, so duplicates from a resend are acked but never re-broadcast. Loading them as entities keeps column mapping and types in one place (the entity) instead of hand-mapped result rows.
+- **Alternatives:** a raw `INSERT ... SELECT FROM unnest(...) RETURNING ...` (one round trip fewer, but untyped rows and SQL strings in services); one insert per point (200 round trips).
+
+## 2026-12-17: WebSocket gateway exempt from the HTTP throttler
+
+- **What:** the global `ThrottlerGuard` is skipped on the gateway with `@SkipThrottle()`.
+- **Why:** the guard is written for HTTP requests and crashes on WebSocket frames without a body. WebSockets have their own limits (hello timeout, message rate, connections per IP, frame size) in the gateway.
+- **Alternatives:** applying the throttler as a per-controller guard on REST only (every new controller would need to remember it).

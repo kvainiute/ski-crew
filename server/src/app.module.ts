@@ -8,6 +8,7 @@ import { loggerParams } from './config/logger';
 import { CrewsModule } from './crews/crews.module';
 import { databaseOptions } from './database/database-options';
 import { HealthModule } from './health/health.module';
+import { RealtimeModule } from './realtime/realtime.module';
 
 @Module({})
 export class AppModule {
@@ -21,6 +22,7 @@ export class AppModule {
         ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 60 }]),
         HealthModule,
         CrewsModule,
+        RealtimeModule,
       ],
       providers: [
         { provide: ENV, useValue: env },

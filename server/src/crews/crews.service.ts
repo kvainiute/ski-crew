@@ -4,6 +4,7 @@ import type { Repository } from 'typeorm';
 import { isUniqueViolation } from '../common/postgres-errors';
 import { generateJoinCode, generateToken, hashToken, normaliseJoinCode } from '../common/tokens';
 import { pickColour } from './colours';
+import { CrewEvents } from './crew-events';
 import { Crew } from './crew.entity';
 import type { CreateCrewInput, JoinCrewInput } from './crews.schemas';
 import { Member } from './member.entity';
@@ -30,6 +31,7 @@ export class CrewsService {
   constructor(
     @InjectRepository(Crew) private readonly crews: Repository<Crew>,
     @InjectRepository(Member) private readonly members: Repository<Member>,
+    private readonly events: CrewEvents,
   ) {}
 
   async create(input: CreateCrewInput): Promise<CreatedCrew> {
@@ -73,6 +75,12 @@ export class CrewsService {
     }
 
     this.logger.log({ crewId: crew.id, memberId: member.id }, 'member joined');
+    this.events.emit('memberJoined', {
+      crewId: crew.id,
+      memberId: member.id,
+      name: member.name,
+      colour: member.colour,
+    });
     return { memberId: member.id, crewId: crew.id, token, colour: member.colour };
   }
 
@@ -102,6 +110,7 @@ export class CrewsService {
       throw new NotFoundException('unknown member');
     }
     this.logger.log({ crewId, memberId }, 'member removed');
+    this.events.emit('memberLeft', { crewId, memberId });
   }
 
   async renameMember(member: Member, name: string): Promise<Member> {
@@ -114,12 +123,14 @@ export class CrewsService {
     const token = generateToken();
     await this.members.update({ id: member.id }, { tokenHash: hashToken(token) });
     this.logger.log({ crewId: member.crewId, memberId: member.id }, 'member token rotated');
+    this.events.emit('memberTokenReplaced', { crewId: member.crewId, memberId: member.id });
     return token;
   }
 
   async leave(member: Member): Promise<void> {
     await this.members.delete({ id: member.id });
     this.logger.log({ crewId: member.crewId, memberId: member.id }, 'member left');
+    this.events.emit('memberLeft', { crewId: member.crewId, memberId: member.id });
   }
 
   private async withFreshJoinCode<T>(write: (joinCode: string) => Promise<T>): Promise<T> {
