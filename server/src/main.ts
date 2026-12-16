@@ -13,6 +13,7 @@ async function bootstrap(): Promise<void> {
   });
   app.useLogger(app.get(Logger));
   app.disable('x-powered-by');
+  app.set('trust proxy', env.TRUST_PROXY_HOPS);
   app.enableShutdownHooks();
 
   await app.listen(env.PORT, '0.0.0.0');

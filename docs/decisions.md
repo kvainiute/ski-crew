@@ -98,3 +98,15 @@ Short entries: what was decided, why, and the alternatives considered.
 - **What:** a `piste_feature_ski_area` join table instead of a `ski_area_id` column on `piste_feature`.
 - **Why:** OpenSkiMap lists every ski area a run or lift belongs to. Overlapping areas (a local area inside a larger regional pass) share features, so a single foreign key would drop them from one of the areas.
 - **Alternatives:** a single `ski_area_id` taking the first area (simpler, but pistes go missing from the map in overlapping areas).
+
+## 2026-12-17: Bearer token guards for members and crew owners
+
+- **What:** `MemberAuthGuard` and `OwnerAuthGuard` read `Authorization: Bearer <token>`, check the format, hash it and look up the member or crew by hash. The owner guard also requires the token's crew to match `:crewId` in the path (`403` otherwise). Malformed, unknown and replaced tokens all get the same `401`.
+- **Why:** lookups by hash use the unique index, so there is no per-request scan and no token comparison in application code to get wrong. One response for every bad token gives no hint whether a token once existed.
+- **Alternatives:** Passport strategies (more indirection for two simple guards); signed JWTs (no lookup, but cannot be revoked on rotation, leave or removal without a denylist).
+
+## 2026-12-17: In-memory rate limits keyed by client IP
+
+- **What:** `@nestjs/throttler` as a global guard with in-memory storage: 60 requests per minute per IP by default, 5 for `POST /crews` and 10 for `POST /crews/join`. `/health` is exempt. Behind Caddy, `TRUST_PROXY_HOPS=1` makes Express take the client IP from `X-Forwarded-For`.
+- **Why:** a single server instance needs no shared store. The global guard runs before the auth guards, so guessing owner or member tokens is limited too.
+- **Alternatives:** Redis-backed throttler storage (needed with several instances, extra container now); limits at the reverse proxy only (see the earlier rate limit entry).
