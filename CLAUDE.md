@@ -32,6 +32,7 @@ ski-crew/
   docs/
     protocol.md        # WebSocket and REST contract (source of truth)
     decisions.md       # decision log
+  db/                  # Postgres + PostGIS image
   server/              # NestJS app
   ios/                 # Xcode project (SwiftUI)
   tools/
@@ -57,7 +58,7 @@ ski-crew/
 
 ### Server (`server/`)
 - NestJS + TypeScript, TypeORM, **plain WebSockets** via `@nestjs/websockets` and `@nestjs/platform-ws` (not Socket.IO, so the iOS app can use Apple's built-in WebSocket client).
-- Postgres with PostGIS (`postgis/postgis` Docker image). Schema changes via TypeORM migrations, never `synchronize`.
+- Postgres 17 with PostGIS 3, built in `db/Dockerfile` from the official `postgres` image (multi-arch). Schema changes via TypeORM migrations, never `synchronize`.
 - Every incoming WebSocket message validated with **zod** (discriminated union on `type`).
 - Structured JSON logs via `nestjs-pino`, one line per event, with secrets redacted.
 - REST rate limiting with `@nestjs/throttler`.

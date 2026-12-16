@@ -62,3 +62,15 @@ Short entries: what was decided, why, and the alternatives considered.
 - **What:** the phone sends one `points` batch and waits for its `ack` before sending the next.
 - **Why:** the queue only ever deletes a contiguous prefix, which keeps the client logic simple and the order on the server predictable. With batches of up to 200 points, throughput is not a concern even after a long offline period.
 - **Alternatives:** pipelining several batches (faster catch-up, but acks can arrive out of order and partial failures are harder to reason about).
+
+## 2026-12-16: PostGIS image built from the official postgres image
+
+- **What:** `db/Dockerfile` starts from `postgres:17-bookworm` and installs `postgresql-17-postgis-3` from the PostgreSQL project's apt repository, which the official image already configures.
+- **Why:** the `postgis/postgis` images are published for amd64 only. On Apple Silicon they need emulation, which makes spatial imports slow. The official `postgres` image is multi-arch, so the same Dockerfile runs natively on arm64 development machines and amd64 servers.
+- **Alternatives:** `postgis/postgis` with `platform: linux/amd64` (one line, but emulated and slow); community multi-arch PostGIS images (third-party maintainer for the database image).
+
+## 2026-12-16: Server configuration and logging
+
+- **What:** environment variables are parsed once at startup with a zod schema and passed into `AppModule.forRoot(env)`. Logs go through `nestjs-pino` as one JSON line per event. HTTP request logs record method, path and status only.
+- **Why:** invalid configuration fails at startup with a readable error instead of at first use. Logging the path without the query string and without headers keeps tokens and positions out of logs by construction rather than by redaction lists.
+- **Alternatives:** `@nestjs/config` (another package for what a 20-line schema does); pino's default request serializer (logs full URLs and all headers).
